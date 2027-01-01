@@ -1,6 +1,7 @@
 name: Release
 
-# Signs the list and puts it where clusters fetch it. Nothing is released when the apps did not change.
+# Signs the two lists, the apps and the runtimes, and puts them where clusters fetch them. Nothing is released when
+# neither changed; when one did, both are released, so that the newest release always has both.
 on:
   push:
     branches: [main]
@@ -30,12 +31,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check the apps and make the list
+      - name: Check the apps and make the lists
         run: |
           docker build -q -t app-gallery-check -f tools/Dockerfile .
           docker run --rm app-gallery-check check
-          docker run --rm app-gallery-check bundle \
-            "$(git rev-list --count HEAD)" "$(git rev-parse HEAD)" "$(git log -1 --format=%cI)" > gallery.json
+          made=("$(git rev-list --count HEAD)" "$(git rev-parse HEAD)" "$(git log -1 --format=%cI)")
+          docker run --rm app-gallery-check bundle "${made[@]}" > gallery.json
+          docker run --rm app-gallery-check bundle-runtimes "${made[@]}" > runtimes.json
       - name: Compare with the last release
         id: compare
         env:
@@ -43,11 +45,12 @@ jobs:
         run: |
           mkdir last
           if gh release view -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release download -R "$GITHUB_REPOSITORY" -p gallery.json -D last
-          else
-            echo '{}' > last/gallery.json
+            gh release download -R "$GITHUB_REPOSITORY" -p gallery.json -p runtimes.json -D last
           fi
-          if [ "$(jq -S .apps gallery.json)" = "$(jq -S .apps last/gallery.json)" ]; then changed=false; else changed=true; fi
+          # No release yet, or one from before the runtimes had a list.
+          for list in gallery runtimes; do [ -f "last/$list.json" ] || echo '{}' > "last/$list.json"; done
+          if [ "$(jq -S .apps gallery.json)" = "$(jq -S .apps last/gallery.json)" ] &&
+            [ "$(jq -S .runtimes runtimes.json)" = "$(jq -S .runtimes last/runtimes.json)" ]; then changed=false; else changed=true; fi
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
           echo "serial=$(jq .serial gallery.json)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -56,6 +59,7 @@ jobs:
           name: list
           path: |
             gallery.json
+            runtimes.json
             keys/gallery.pub
           retention-days: 1
 
@@ -76,16 +80,20 @@ jobs:
         env:
           KEY: ${{ secrets.GALLERY_SIGNING_KEY }}
         run: |
-          openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$KEY") -in gallery.json -out signature
-          base64 -w0 signature > gallery.json.sig
-      - name: Check the signature with the public key
+          for list in gallery.json runtimes.json; do
+            openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$KEY") -in "$list" -out signature
+            base64 -w0 signature > "$list.sig"
+          done
+      - name: Check the signatures with the public key
         run: |
-          base64 -d gallery.json.sig > check
-          openssl pkeyutl -verify -rawin -pubin -inkey keys/gallery.pub -in gallery.json -sigfile check
+          for list in gallery.json runtimes.json; do
+            base64 -d "$list.sig" > check
+            openssl pkeyutl -verify -rawin -pubin -inkey keys/gallery.pub -in "$list" -sigfile check
+          done
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
           SERIAL: ${{ needs.build.outputs.serial }}
         run: |
-          gh release create "list-$SERIAL" gallery.json gallery.json.sig -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "List $SERIAL" --notes "The signed list of apps. How to check it: see the README." --latest
+          gh release create "list-$SERIAL" gallery.json gallery.json.sig runtimes.json runtimes.json.sig -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "List $SERIAL" --notes "The signed lists of apps and of runtimes. How to check it: see the README." --latest

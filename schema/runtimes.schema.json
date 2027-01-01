@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StackControl runtimes for own files",
+  "description": "The three that format 1 has. Another one, or another field, is a new format.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "runtimes"],
+  "properties": {
+    "format": { "const": 1 },
+    "runtimes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pages", "php", "node"],
+      "properties": {
+        "pages": { "$ref": "#/$defs/runtime" },
+        "php": { "$ref": "#/$defs/runtime" },
+        "node": { "$ref": "#/$defs/runtime" }
+      }
+    }
+  },
+  "$defs": {
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["folder", "port", "memory"],
+      "properties": {
+        "folder": { "type": "string", "pattern": "^(/[a-z0-9_-]+)+$", "maxLength": 200 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "memory": { "enum": [256, 512, 1024, 2048, 4096] }
+      }
+    }
+  }
+}

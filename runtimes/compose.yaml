@@ -1,0 +1,13 @@
+# What runs a tenant's own files. Dependabot keeps these images up to date, as it does the apps'.
+# StackControl mounts the files read-only, owned by root, and gives the command where the files need one.
+services:
+  pages:
+    image: nginx:1.30.9@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652
+  php:
+    # PHP's own image has no drivers for MariaDB and PostgreSQL. This one has, and does not run as root.
+    image: serversideup/php:8.4.29-fpm-apache@sha256:475bbdd089a6e71a6e006addaeb936897afbb26ae5ad85118bb67169b1541fb5
+    environment:
+      APACHE_DOCUMENT_ROOT: /var/www/html
+      SHOW_WELCOME_MESSAGE: "false"
+  node:
+    image: node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202

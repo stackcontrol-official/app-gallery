@@ -2,9 +2,12 @@
 
   python tools/gallery.py check            every app against the schema and the rules
   python tools/gallery.py start [app ...]  start each app with made-up answers, twice
+  python tools/gallery.py start-runtimes   start what runs own files, each with a small site
   python tools/gallery.py bundle <serial> <commit> <made>  print the whole list as one file
+  python tools/gallery.py bundle-runtimes <serial> <commit> <made>  the same for the runtimes
 """
 
+import io
 import json
 import os
 import re
@@ -12,6 +15,7 @@ import secrets
 import string
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import xml.etree.ElementTree as ElementTree
@@ -163,6 +167,32 @@ def logo_problems(name):
     return out
 
 
+def load_runtimes():
+    folder = ROOT / "runtimes"
+    return yaml.safe_load((folder / "runtimes.yaml").read_text()), yaml.safe_load((folder / "compose.yaml").read_text())
+
+
+def runtime_problems():
+    about, compose = load_runtimes()
+    validator = Draft202012Validator(json.loads((ROOT / "schema" / "runtimes.schema.json").read_text()))
+    out = [f"runtimes.yaml {'/'.join(map(str, e.path))}: {e.message}" for e in validator.iter_errors(about)]
+    if out:
+        return out
+    if set(compose) != {"services"} or set(compose["services"]) != set(about["runtimes"]):
+        return ["compose.yaml: only services, and the same ones as in runtimes.yaml"]
+    for name, service in compose["services"].items():
+        if set(service) - {"image", "environment"}:
+            out.append(f"{name}: not supported: {sorted(set(service) - {'image', 'environment'})}")
+        if not PINNED.match(service.get("image", "")):
+            out.append(f"{name}: the image needs a tag and a digest")
+        for env, value in (service.get("environment") or {}).items():
+            # Nothing is asked here, so a value is a fixed text and never a secret.
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,62}", env) or SECRET_NAME.search(env) or not isinstance(value, str) \
+                    or not re.fullmatch(r"[\w./:-]{1,200}", value):
+                out.append(f"{name}: {env} must be a plain fixed text, and no secret")
+    return out
+
+
 def check():
     validator = Draft202012Validator(json.loads((ROOT / "schema" / "app.schema.json").read_text()))
     bad = 0
@@ -172,7 +202,9 @@ def check():
         print(f"{name}: {'good' if not found else ''}")
         for line in found:
             print(f"  {line}")
-    return bad
+    found = runtime_problems()
+    print("\n  ".join(["runtimes: " + ("" if found else "good"), *found]))
+    return bad + len(found)
 
 
 def bundle(serial, commit, made):
@@ -190,6 +222,15 @@ def bundle(serial, commit, made):
             "logo": logo.read_text() if logo.exists() else None,
         })
     return {"type": "stackcontrol-app-gallery", "format": 2, "serial": int(serial), "commit": commit, "made": made, "apps": apps}
+
+
+def bundle_runtimes(serial, commit, made):
+    """A list of its own, with a type of its own: its signature never passes for one of the apps' list."""
+    about, compose = load_runtimes()
+    runtimes = [{"id": name, "image": compose["services"][name]["image"],
+                 "environment": compose["services"][name].get("environment") or {}, **about["runtimes"][name]}
+                for name in sorted(about["runtimes"])]
+    return {"type": "stackcontrol-app-runtimes", "format": 1, "serial": int(serial), "commit": commit, "made": made, "runtimes": runtimes}
 
 
 def names():
@@ -248,13 +289,65 @@ def start(name):
         run("down", "-v", quiet=True)
 
 
+# A small site for each: what it answers, and how it is started where the files need a command.
+SITES = {
+    "pages": ("index.html", "it works", []),
+    "php": ("index.php", '<?php echo extension_loaded("mysqli") && extension_loaded("pdo_mysql") && extension_loaded("pdo_pgsql")'
+                         ' ? "it works" : "no database drivers";', []),
+    "node": ("server.js", 'require("http").createServer((_, r) => r.end("it works")).listen(process.env.PORT)', ["node", "server.js"]),
+}
+
+
+def start_runtime(name):
+    """As on a cluster: the files are mounted read-only and owned by root."""
+    about, compose = load_runtimes()
+    runtime, service, label = about["runtimes"][name], compose["services"][name], f"gallery-test-runtime-{name}"
+    file, text, command = SITES[name]
+    site = io.BytesIO()
+    with tarfile.open(fileobj=site, mode="w") as tar:
+        entry = tarfile.TarInfo(file)
+        entry.size, entry.mode = len(text), 0o644
+        tar.addfile(entry, io.BytesIO(text.encode()))
+
+    def docker(*args, **more):
+        return subprocess.run(["docker", *args], capture_output=True, check=False, **more)
+
+    env = [f"--env={k}={v}" for k, v in {**(service.get("environment") or {}), "PORT": str(runtime["port"])}.items()]
+    good = False
+    try:
+        # What fails here shows below, as a site that does not answer.
+        docker("network", "create", label)
+        docker("run", "--rm", "-i", "-v", f"{label}:/site", BUSYBOX, "tar", "-x", "-C", "/site", input=site.getvalue())
+        made = docker("run", "-d", "--name", label, "--network", label, "-m", f"{runtime['memory']}m", "-w", runtime["folder"],
+                      "-v", f"{label}:{runtime['folder']}:ro", *env, service["image"], *command)
+        for _ in range(60 if made.returncode == 0 else 0):
+            page = docker("run", "--rm", "--network", label, BUSYBOX, "wget", "-q", "-T", "5", "-O", "-", f"http://{label}:{runtime['port']}/")
+            good = page.stdout.strip() == b"it works"
+            if good:
+                break
+            time.sleep(2)
+        print(f"runtime {name}: {'good' if good else 'FAILED'}", flush=True)
+        if not good:
+            logs = docker("logs", "--tail", "40", label)
+            print((made.stderr + logs.stdout + logs.stderr).decode(errors="replace"))
+        return good
+    finally:
+        docker("rm", "-f", label)
+        docker("volume", "rm", label)
+        docker("network", "rm", label)
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["check"]:
         sys.exit(1 if check() else 0)
     if sys.argv[1:2] == ["start"]:
         results = [start(name) for name in (sys.argv[2:] or names())]
         sys.exit(0 if all(results) else 1)
-    if sys.argv[1:2] == ["bundle"] and len(sys.argv) == 5:
-        print(json.dumps(bundle(*sys.argv[2:]), ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    if sys.argv[1:] == ["start-runtimes"]:
+        results = [start_runtime(name) for name in SITES]
+        sys.exit(0 if all(results) else 1)
+    if sys.argv[1:2] in (["bundle"], ["bundle-runtimes"]) and len(sys.argv) == 5:
+        make = bundle if sys.argv[1] == "bundle" else bundle_runtimes
+        print(json.dumps(make(*sys.argv[2:]), ensure_ascii=False, sort_keys=True, separators=(",", ":")))
         sys.exit(0)
     sys.exit(__doc__)
