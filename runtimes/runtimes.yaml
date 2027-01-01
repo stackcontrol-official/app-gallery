@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=../schema/runtimes.schema.json
+# Where the files go, the port that answers, and the memory in MB an app starts with.
+format: 1
+runtimes:
+  pages: { folder: /usr/share/nginx/html, port: 80, memory: 256 }
+  php: { folder: /var/www/html, port: 8080, memory: 512 }
+  node: { folder: /app, port: 3000, memory: 512 }

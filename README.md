@@ -26,6 +26,19 @@ list of format 1.
 
 `schema/app.schema.json` describes `app.yaml`. Editors with YAML support use it for completion and errors.
 
+## The runtimes for own files
+
+A tenant can also put their own files online, without choosing an image. `runtimes/` says what runs them:
+
+| Runtime | Files go in | Port |
+|---|---|---|
+| `pages`: web pages (nginx) | `/usr/share/nginx/html` | 80 |
+| `php`: PHP with Apache, with the drivers for MariaDB and PostgreSQL | `/var/www/html` | 8080 |
+| `node`: Node.js | `/app` | 3000, also in `PORT` |
+
+The images and their fixed variables are in `runtimes/compose.yaml`, the rest in `runtimes/runtimes.yaml`. They are a list
+of their own, `runtimes.json`, so that an app list an older StackControl reads stays as it is. Format 1 has exactly these three.
+
 ## The setup wizard
 
 The portal draws the wizard from `setup` in `app.yaml`; no app has a screen of its own. Every answer fills the
@@ -122,18 +135,22 @@ Somebody adds it by hand.
 | Only `README.md`, `LICENSE` or `docs/` here | Nothing | Nothing |
 | A page or logo of an app | Every app | Nothing |
 | `app.yaml` or `compose.yaml` of an app | Every app | That app |
-| `tools/` | Every app | Every app |
+| `runtimes/` | Every app and runtime | Every runtime, with a small site |
+| `tools/` | Every app and runtime | Every app and runtime |
 
 ## Signing
 
-When an app changes on `main`, the whole list becomes one file with one signature:
+When an app or a runtime changes on `main`, each of the two lists becomes one file with its own signature:
 
 ```
 https://github.com/StackControl-Official/app-gallery/releases/latest/download/gallery.json
 https://github.com/StackControl-Official/app-gallery/releases/latest/download/gallery.json.sig
+https://github.com/StackControl-Official/app-gallery/releases/latest/download/runtimes.json
+https://github.com/StackControl-Official/app-gallery/releases/latest/download/runtimes.json.sig
 ```
 
-The signature is Ed25519 over the exact bytes of `gallery.json`, in base64. The public key is `keys/gallery.pub`. To check it:
+The signature is Ed25519 over the exact bytes of the list, in base64. One key signs both, and the signed bytes say
+which list it is: `type` is `stackcontrol-app-gallery` or `stackcontrol-app-runtimes`. Whoever reads one must refuse the other. The public key is `keys/gallery.pub`. To check it:
 
 ```sh
 base64 -d gallery.json.sig > signature
@@ -148,7 +165,7 @@ What a cluster must do:
 - **Keep the last good list** when fetching or checking fails, and say how old it is.
 - **Check the content again**: the schema, the page rules and the logo rules. A signature says who made it, not that it is safe.
 
-The key exists only as a GitHub secret and nobody has a copy. It signs this list and nothing else, never a StackControl
+The key exists only as a GitHub secret and nobody has a copy. It signs these two lists and nothing else, never a StackControl
 release. If it is lost or stolen: make a new one, put its public key here and in the next StackControl release, and remove
 the old one there. Until a cluster has that release it keeps its last good list, or, if the key was stolen, should be told
 to stop fetching. So never rewrite the history of `main`: `serial` counts its commits.

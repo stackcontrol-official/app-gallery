@@ -16,6 +16,17 @@ updates:
       # Its even x.y versions are the stable ones, and the odd ones are not.
       - dependency-name: nginx
         update-types: ["version-update:semver-minor"]
+  # What runs tenants' own files. A new main version, or a new x.y of nginx and PHP, is made by a person.
+  - package-ecosystem: docker-compose
+    directory: /runtimes
+    schedule: { interval: daily }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: nginx
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: serversideup/php
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: docker
     directory: /tools
     schedule: { interval: weekly }
